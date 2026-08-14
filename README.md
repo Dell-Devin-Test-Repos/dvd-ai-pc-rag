@@ -210,6 +210,10 @@ Most AI Models must be transformed for use on AI PC NPU silicon. These transform
 
 1. Set `DEMO` to `false` for evaluation use or `true` to suppress the Electron Developer Tools.
 
+1. Leave `RAG_AGENT` as `true` for the multi-turn agent pipeline, or set it to `false` to use the original single-shot retrieval. `RAG_AGENT_MAX_ITERATIONS`, `RAG_AGENT_TOOL_TIMEOUT`, `RAG_AGENT_TURN_TIMEOUT` and `RAG_AGENT_MEMORY_TURNS` bound the loop.
+
+1. Set `DEMO_STUB_LLM` to `true` to replace the on-device language model with a deterministic offline stub generator. This mode requires no NPU, no vendor SDK and no model weights, so the retrieval, memory and tool logic can be exercised (and its tests run) on any machine. Leave it `false` for evaluation use.
+
 ## Usage
 
 1. Start the DVD with:
@@ -229,6 +233,20 @@ Most AI Models must be transformed for use on AI PC NPU silicon. These transform
     1. The `renderer/data/suggestions-source.json` file keys are used to set the dropdown menu list in the interface and entries in the list are used as Suggested Prompts when that vector store is loaded.
 
 1. Once the language model and vector store have loaded, use the text box and Suggested Prompts at the bottom of the interface to send requests through the RAG pipeline (triggering similarity search against the loaded vector store, retrieval of the top results, prompt creation using those results and the original query, and generation from the local language model).
+
+1. Each turn is handled by the agent pipeline: the conversation history and the new message are condensed into a standalone retrieval query, the local tools (`file_search`, `search_document`, `calculator`, `datetime`) may be called within the configured iteration and timeout bounds, and the answer is streamed token by token. Older turns are folded into a running summary so long conversations stay bounded. All tools are local: nothing reaches the network.
+
+1. The `Agent steps` panel above the text box shows the rewritten retrieval query and every tool call and result for the current turn, and the `Telemetry` panel shows the active backend, requested device, retrieval latency, time to first token, tokens/sec and the approximate context size. Metrics that cannot be measured without vendor SDK APIs are omitted rather than estimated.
+
+1. Use the stop button in the text box to abort a running turn. Because the native chat binaries have no stop command, cancelling stops the chat process and reloads the model.
+
+### Agent tests
+
+The retrieval, memory and tool logic is covered by CPU-only tests that use the `DEMO_STUB_LLM` stub generator and a fake retriever:
+
+```sh
+cd python && python -m unittest discover -s tests
+```
 
 ![RAG DVD Demo on Intel AI PC](https://github.com/dell/dvd-ai-pc-rag/raw/main/assets/dvd-ai-pc-rag-demo-intel.gif "Demo on Intel AI PC")
 

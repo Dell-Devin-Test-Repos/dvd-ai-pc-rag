@@ -56,7 +56,12 @@ process.on('message', (result) => {
             })
         }
 
-        if (result?.query) {
+        if (result?.generation) {
+            // Reply from the language model for a generation the agent loop requested
+            rag_process.stdin.write(encodeURIComponent(JSON.stringify({ generation: result?.generation })) + '\n');
+        } else if (result?.cancel) {
+            rag_process.stdin.write(encodeURIComponent(JSON.stringify({ cancel: true })) + '\n');
+        } else if (result?.query) {
             rag_process.stdin.write(encodeURIComponent(result?.query) + '\n');
         } else if (result?.dataset) {
             rag_process.stdin.write(encodeURIComponent(JSON.stringify({ dataset: result?.dataset })) + '\n');
