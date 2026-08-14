@@ -30,6 +30,28 @@ export interface Message {
   content: string;
 }
 
+// Step trace and telemetry emitted by the Python agent loop and the Electron
+// main process. Only metrics that were actually measured are present.
+export interface AgentEvent {
+  type: string;
+  [key: string]: any;
+}
+
+export interface Telemetry {
+  backend?: string;
+  device?: string;
+  model?: string;
+  generator?: string;
+  retrieval_latency_ms?: number;
+  approx_context_tokens?: number;
+  documents_retrieved?: number;
+  tool_calls?: number;
+  agent_turn_ms?: number;
+  time_to_first_token_ms?: number;
+  tokens_per_second?: number;
+  generation_ms?: number;
+}
+
 const RAG_QUERY = 'rag-query'
 const RAG_RETRIEVAL = 'rag-retrieval'
 const RAG_INGEST = 'rag-ingest'
@@ -42,11 +64,64 @@ const STATUS_READINESS = 'status-reply'
 const RAG_SUGGESTIONS_WRITE = 'suggestions-write'
 const GET_ENVIRONMENT = 'get-environment'
 const GET_ENVIRONMENT_RESPONSE = 'get-environment-response'
+const AGENT_EVENT = 'agent-event'
+const AGENT_CANCEL = 'agent-cancel'
 
 const CUSTOM_DATASET_ADD = 'Add new dataset'
 const DATASET_NONE = 'None'
 
 const MarkdownText = makeMarkdownText();
+
+const describeStep = (step: AgentEvent): string => {
+  switch (step.type) {
+    case 'rewrite':
+      return step.rewritten
+        ? `Rewrote "${step.question}" into the standalone query "${step.query}"`
+        : `Used the question as the retrieval query: "${step.query}"`
+    case 'retrieval':
+      return `Retrieved ${step.documents} document(s) from ${step.vectorstore ?? 'the vector store'} in ${step.latency_ms} ms`
+        + (step.sources?.length ? ` (${step.sources.join(', ')})` : '')
+    case 'tool-call':
+      return `Called local tool ${step.name}(${JSON.stringify(step.args ?? {})})`
+    case 'tool-result':
+      return step.error ? `${step.name} failed: ${step.error}` : `${step.name} returned: ${step.result}`
+    case 'answer-start':
+      return `Generating the answer from ~${step.approx_context_tokens} context tokens`
+    case 'notice':
+    case 'error':
+      return step.message
+    case 'cancelled':
+      return 'Cancelled by the user'
+    case 'done':
+      return 'Finished'
+    default:
+      return JSON.stringify(step)
+  }
+};
+
+// Only metrics the pipeline actually measured are listed: metrics that would
+// need vendor SDK APIs are absent rather than estimated.
+const telemetryRows = (telemetry: Telemetry): [string, string][] => {
+  const rows: [string, string][] = []
+  const add = (label: string, value?: string | number, suffix: string = '') => {
+    if (value !== undefined && value !== null && value !== '') {
+      rows.push([label, `${value}${suffix}`])
+    }
+  }
+  add('Backend', telemetry.backend)
+  add('Device requested', telemetry.device)
+  add('Model', telemetry.model)
+  add('Generator', telemetry.generator)
+  add('Retrieval latency', telemetry.retrieval_latency_ms, ' ms')
+  add('Time to first token', telemetry.time_to_first_token_ms, ' ms')
+  add('Tokens/sec', telemetry.tokens_per_second)
+  add('Generation time', telemetry.generation_ms, ' ms')
+  add('Agent turn', telemetry.agent_turn_ms, ' ms')
+  add('Context tokens (approx.)', telemetry.approx_context_tokens)
+  add('Documents retrieved', telemetry.documents_retrieved)
+  add('Tool calls', telemetry.tool_calls)
+  return rows
+};
 
 const convertMessage = (message: Message): ThreadMessageLike => {
   return {
@@ -73,6 +148,8 @@ export function Assistant() {
   const [ragDataset, setRagDataset] = React.useState(Object.keys(defaultDatasetSuggestions)[0] ?? DATASET_NONE)
   const [status, setStatus] = React.useState("Initializing")
   const [manufacturer, setManufacturer] = React.useState<string>("")
+  const [agentSteps, setAgentSteps] = React.useState<AgentEvent[]>([])
+  const [telemetry, setTelemetry] = React.useState<Telemetry>({})
   const isInitialMount = React.useRef(true);
 
   const onNew = React.useCallback(async (message: AppendMessage) => {
@@ -102,9 +179,17 @@ export function Assistant() {
       return mess
     });
 
+    setAgentSteps([])
+    setTelemetry((current) => ({ backend: current.backend, device: current.device, model: current.model }))
     setIsRunning(true);
     // const assistantMessage = await backendApi(input);
   }, [useRAG]);
+
+  const onCancel = React.useCallback(async () => {
+    console.log('Cancelling the running request')
+    window.ipc.send(AGENT_CANCEL, '')
+    setIsRunning(false)
+  }, []);
 
 
   const handleDatasetChange = (e: React.ChangeEvent<HTMLSelectElement>) => {
@@ -163,7 +248,8 @@ export function Assistant() {
     isRunning,
     messages,
     convertMessage,
-    onNew
+    onNew,
+    onCancel
   });
 
   React.useEffect(() => {
@@ -276,6 +362,25 @@ export function Assistant() {
         } else if (res['QUALCOMM']) {
           setManufacturer('Qualcomm')
         }
+        setTelemetry((current) => ({
+          ...current,
+          backend: res['backend'],
+          device: res['device'],
+          model: res['model'],
+        }))
+      })
+
+      window.ipc.on(AGENT_EVENT, (res: AgentEvent | any) => {
+        console.debug(AGENT_EVENT, res)
+        if (res?.type === 'telemetry') {
+          const { type, ...metrics } = res
+          setTelemetry((current) => ({ ...current, ...metrics }))
+          return
+        }
+        setAgentSteps((steps) => [...steps, res])
+        if (res?.type === 'cancelled') {
+          setIsRunning(false)
+        }
       })
 
       window.ipc.on(RAG_RETRIEVAL, RAG_CALLBACK)
@@ -321,17 +426,32 @@ export function Assistant() {
           rows={1}
           className="placeholder:text-muted-foreground size-full max-h-40 resize-none bg-transparent p-4 pr-12 text-sm outline-none"
         />
-        <ComposerPrimitive.Send asChild>
-          <Button
-            size="icon"
-            className={cn(
-              "absolute bottom-0 right-0 m-2.5 size-8 p-2 transition-opacity",
-            )}
-          >
-            {/* <SendHorizontalIcon /> */}
-            <span className="sr-only">Send</span>
-          </Button>
-        </ComposerPrimitive.Send>
+        <ThreadPrimitive.If running={false}>
+          <ComposerPrimitive.Send asChild>
+            <Button
+              size="icon"
+              className={cn(
+                "absolute bottom-0 right-0 m-2.5 size-8 p-2 transition-opacity",
+              )}
+            >
+              {/* <SendHorizontalIcon /> */}
+              <span className="sr-only">Send</span>
+            </Button>
+          </ComposerPrimitive.Send>
+        </ThreadPrimitive.If>
+        <ThreadPrimitive.If running>
+          <ComposerPrimitive.Cancel asChild>
+            <Button
+              size="icon"
+              className={cn(
+                "absolute bottom-0 right-0 m-2.5 size-8 p-2 transition-opacity",
+              )}
+            >
+              <span aria-hidden="true" className="size-3 bg-white" />
+              <span className="sr-only">Stop generating</span>
+            </Button>
+          </ComposerPrimitive.Cancel>
+        </ThreadPrimitive.If>
       </ComposerPrimitive.Root>
     );
   };
@@ -344,6 +464,47 @@ export function Assistant() {
         </div>
       </MessagePrimitive.Root>
     );
+  };
+
+  const AgentTrace: FC = () => {
+    if (agentSteps.length === 0) {
+      return null
+    }
+
+    const rewrite = agentSteps.find((step) => step.type === 'rewrite')
+    return (
+      <details className="mb-2 w-full rounded-lg border bg-gray-50 px-3 py-2 text-xs text-gray-700">
+        <summary className="cursor-pointer select-none">
+          {`Agent steps (${agentSteps.length})${rewrite ? ` — retrieval query: ${rewrite.query}` : ''}`}
+        </summary>
+        <ol className="mt-2 list-decimal pl-4">
+          {agentSteps.map((step, i) => (
+            <li key={i} className="break-words">{describeStep(step)}</li>
+          ))}
+        </ol>
+      </details>
+    )
+  };
+
+  const TelemetryPanel: FC = () => {
+    const rows = telemetryRows(telemetry)
+    if (rows.length === 0) {
+      return null
+    }
+
+    return (
+      <details className="mb-2 w-full rounded-lg border bg-gray-50 px-3 py-2 text-xs text-gray-700">
+        <summary className="cursor-pointer select-none">Telemetry</summary>
+        <dl className="mt-2 grid grid-cols-2 gap-x-4 gap-y-1 sm:grid-cols-3">
+          {rows.map(([label, value]) => (
+            <div key={label} className="flex justify-between gap-2">
+              <dt className="text-gray-500">{label}</dt>
+              <dd className="font-medium">{value}</dd>
+            </div>
+          ))}
+        </dl>
+      </details>
+    )
   };
 
   const AssistantMessage: FC = () => {
@@ -443,6 +604,8 @@ export function Assistant() {
                     ))}
                   </ThreadPrimitive.If>
                 </div>
+                <AgentTrace />
+                <TelemetryPanel />
                 <Thread.ScrollToBottom />
                 <Composer />
               </div>
