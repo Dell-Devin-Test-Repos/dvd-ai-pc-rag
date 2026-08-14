@@ -105,7 +105,7 @@ const SourceRow: FC<{
       type="button"
       onClick={onToggle}
       aria-expanded={expanded}
-      className="flex w-full items-center gap-2 px-3 py-2 text-left text-sm hover:bg-gray-100"
+      className="flex w-full items-center gap-2 px-3 py-2 text-left text-sm text-gray-900 hover:bg-gray-100"
     >
       <span className="flex size-5 shrink-0 items-center justify-center rounded-full bg-gray-700 text-xs text-white">
         {citation.index}
