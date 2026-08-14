@@ -30,6 +30,9 @@ const env = {
   QUALCOMM_LLM_PATH: process.env.QUALCOMM_LLM_PATH,
   QUALCOMM_LLM: process.env.QUALCOMM_LLM,
   INTEL_USE_GPU: process.env.INTEL_USE_GPU === 'true',
+  RAG_TOP_K: Number(process.env.RAG_TOP_K ?? 3),
+  RAG_MIN_SCORE: Number(process.env.RAG_MIN_SCORE ?? 0.05),
+  RAG_LOW_CONFIDENCE_THRESHOLD: Number(process.env.RAG_LOW_CONFIDENCE_THRESHOLD ?? 0.35),
 }
 
 const isProd = process.env.NODE_ENV === 'production'
@@ -118,10 +121,10 @@ ipcMain.on(RAG_QUERY, function (event, query) {
           if (line.trim() === '') {
             continue;
           }
-          console.debug(`Retrieval response: ${decodeURIComponent(line)}`);
-          
           const d = JSON.parse(decodeURIComponent(line).trim());
           if ((d?.retrieval ?? null) !== null) {
+            // Chunk text is logged as counts only to keep the console readable
+            console.debug(`Retrieval response: ${JSON.stringify({ ...d, retrieval: `${d.retrieval?.length ?? 0} chars`, citations: `${d.citations?.length ?? 0} chunks` })}`);
             event.reply(STATUS_UPDATE, "Retrieved RAG Result")
             event.reply(RAG_RETRIEVAL, d)
           } else if (d?.status !== 'error'){

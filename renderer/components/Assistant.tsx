@@ -15,19 +15,21 @@
 "use client";
 import React, { FC } from 'react'
 
-import { useExternalStoreRuntime, ThreadMessageLike, AppendMessage, SimpleTextAttachmentAdapter, ThreadPrimitive, Composer, ThreadWelcome, ThreadConfig, ComposerPrimitive, MessagePrimitive, AssistantRuntimeProvider } from "@assistant-ui/react";
+import { useExternalStoreRuntime, ThreadMessageLike, AppendMessage, SimpleTextAttachmentAdapter, ThreadPrimitive, Composer, ThreadWelcome, ThreadConfig, ComposerPrimitive, MessagePrimitive, AssistantRuntimeProvider, getExternalStoreMessage, useMessage } from "@assistant-ui/react";
 import { Thread } from "@assistant-ui/react";
 import { makeMarkdownText } from "@assistant-ui/react-markdown";
 import { cn } from '@/lib/utils';
 import { Avatar, AvatarFallback } from './ui/avatar';
 import { Button } from './ui/button';
 import ThreadSuggestion from './ui/assistant-ui/ThreadSuggestion';
+import RetrievalSources, { Citation, Retrieval } from './ui/assistant-ui/RetrievalSources';
 
 let defaultDatasetSuggestions: Map<string, string[]> = require('../data/suggestions.json');
 
 export interface Message {
   role: "system" | "user" | "assistant";
   content: string;
+  retrieval?: Retrieval;
 }
 
 const RAG_QUERY = 'rag-query'
@@ -46,7 +48,51 @@ const GET_ENVIRONMENT_RESPONSE = 'get-environment-response'
 const CUSTOM_DATASET_ADD = 'Add new dataset'
 const DATASET_NONE = 'None'
 
-const MarkdownText = makeMarkdownText();
+// Citation markers ([1], [2], ...) are emitted inline by the model and rendered as
+// buttons that expand the matching retrieved chunk in the sources list below the answer
+const CITATION_PATTERN = /\[(\d+)\]/g
+
+const CitationContext = React.createContext<{ citations: Citation[]; onSelect: (index: number) => void } | null>(null)
+
+const CitationMarker: FC<{ index: number }> = ({ index }) => {
+  const citationContext = React.useContext(CitationContext)
+  const citation = citationContext?.citations.find((c) => c.index === index)
+
+  if (!citationContext || !citation) {
+    return <>{`[${index}]`}</>
+  }
+
+  return (
+    <button
+      type="button"
+      title={`${citation.source} (score ${citation.score.toFixed(3)})`}
+      onClick={() => citationContext.onSelect(index)}
+      className="mx-0.5 inline-flex size-4 items-center justify-center rounded-full bg-white align-super text-[10px] font-semibold text-gray-800 hover:bg-blue-200"
+    >
+      {index}
+    </button>
+  )
+}
+
+const withCitationMarkers = (children: React.ReactNode): React.ReactNode =>
+  React.Children.map(children, (child) => {
+    if (typeof child !== 'string') {
+      return child
+    }
+    // split() with a capture group yields the marker numbers at the odd indexes
+    return child.split(CITATION_PATTERN).map((segment, i) => (
+      i % 2 === 1
+        ? <CitationMarker key={i} index={Number(segment)} />
+        : <React.Fragment key={i}>{segment}</React.Fragment>
+    ))
+  })
+
+const MarkdownText = makeMarkdownText({
+  components: {
+    p: ({ children }) => <p>{withCitationMarkers(children)}</p>,
+    li: ({ children }) => <li>{withCitationMarkers(children)}</li>,
+  },
+});
 
 const convertMessage = (message: Message): ThreadMessageLike => {
   return {
@@ -74,6 +120,9 @@ export function Assistant() {
   const [status, setStatus] = React.useState("Initializing")
   const [manufacturer, setManufacturer] = React.useState<string>("")
   const isInitialMount = React.useRef(true);
+  // Retrieval details arrive before the model starts streaming, so they are held
+  // here until the assistant message they belong to is created
+  const pendingRetrieval = React.useRef<Retrieval | null>(null);
 
   const onNew = React.useCallback(async (message: AppendMessage) => {
     if (message.content[0]?.type !== "text")
@@ -183,16 +232,22 @@ export function Assistant() {
         console.debug(GENERATE_RESULT, res)
         setMessages((currentConversation) => {
           if (!currentConversation || currentConversation[currentConversation.length - 1]?.role === 'user') {
-            // Instantiate new message
+            // Instantiate new message, attaching the retrieval that produced it
+            const retrieval = pendingRetrieval.current ?? undefined
+            pendingRetrieval.current = null
             return [
               ...currentConversation,
-              { role: 'assistant', content: res },
+              { role: 'assistant', content: res, retrieval },
             ]
           } else {
             // Update current message with streamed tokens
             return [
               ...currentConversation.slice(0, -1),
-              { role: 'assistant', content: (currentConversation[currentConversation.length - 1]?.content ?? '') + res },
+              {
+                ...currentConversation[currentConversation.length - 1],
+                role: 'assistant',
+                content: (currentConversation[currentConversation.length - 1]?.content ?? '') + res,
+              },
             ]
           }
         });
@@ -300,6 +355,13 @@ export function Assistant() {
   const RAG_CALLBACK = React.useCallback(async (messages: any) => {
     console.log(RAG_RETRIEVAL, messages)
 
+    pendingRetrieval.current = {
+      citations: (messages['citations'] ?? []) as Citation[],
+      details: messages['retrieval_details'] ?? { query: '' },
+      vectorstore: messages['vectorstore'],
+      directory: messages['directory'],
+    }
+
     window.ipc.send(GENERATE_REQUEST, { prompt: messages['retrieval'] })
 
     // filter to unique sources
@@ -347,6 +409,13 @@ export function Assistant() {
   };
 
   const AssistantMessage: FC = () => {
+    const retrieval = useMessage((m) => getExternalStoreMessage<Message>(m.message)?.retrieval)
+    const [expandedCitation, setExpandedCitation] = React.useState<number | null>(null)
+    const citationContext = React.useMemo(
+      () => ({ citations: retrieval?.citations ?? [], onSelect: setExpandedCitation }),
+      [retrieval]
+    )
+
     return (
       <MessagePrimitive.Root className="relative my-4 grid w-full max-w-6xl grid-cols-[auto_1fr] grid-rows-[auto_1fr]">
         <Avatar className="col-start-1 row-span-full row-start-1 mr-4 bg-gray-700 rounded-3xl text-white my-auto">
@@ -354,8 +423,20 @@ export function Assistant() {
         </Avatar>
 
         <div className="text-foreground col-start-2 row-start-1 my-1.5 max-w-4xl break-words leading-7 bg-gray-700 text-white rounded-3xl px-5 py-2.5">
-          <MessagePrimitive.Content components={{ Text: MarkdownText }} />
+          <CitationContext.Provider value={citationContext}>
+            <MessagePrimitive.Content components={{ Text: MarkdownText }} />
+          </CitationContext.Provider>
         </div>
+
+        {retrieval && (
+          <div className="col-start-2 row-start-2">
+            <RetrievalSources
+              retrieval={retrieval}
+              expandedIndex={expandedCitation}
+              onExpand={setExpandedCitation}
+            />
+          </div>
+        )}
       </MessagePrimitive.Root>
     );
   };

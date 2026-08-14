@@ -34,9 +34,18 @@ process.on('message', (result) => {
                 process.send(JSON.stringify({ status: 'running' }));
             }
 
+            // Retrieval payloads carry the full text of every retrieved chunk, so a
+            // single message can span multiple stdout chunks. Buffer until a newline
+            // to keep one url-encoded JSON document per forwarded line.
+            let stdout_buffer = '';
             rag_process.stdout.on('data', function (data) {
                 try {
-                    process.send(data.toString());
+                    stdout_buffer += data.toString();
+                    const lines = stdout_buffer.split('\n');
+                    stdout_buffer = lines.pop();
+                    if (lines.length > 0) {
+                        process.send(lines.join('\n') + '\n');
+                    }
                 } catch (e) {
                     console.error(JSON.stringify({ error: e, data }));
                 }
