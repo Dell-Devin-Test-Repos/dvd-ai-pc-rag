@@ -210,6 +210,8 @@ Most AI Models must be transformed for use on AI PC NPU silicon. These transform
 
 1. Set `DEMO` to `false` for evaluation use or `true` to suppress the Electron Developer Tools.
 
+1. Optionally tune retrieval transparency with `RAG_TOP_K` (chunks retrieved per query), `RAG_MIN_SCORE` (chunks at or below this relevance score are not passed to the language model), and `RAG_LOW_CONFIDENCE_THRESHOLD` (when the best retrieved chunk scores below this, the answer is flagged in the interface as low confidence / weak retrieval).
+
 ## Usage
 
 1. Start the DVD with:
@@ -229,6 +231,60 @@ Most AI Models must be transformed for use on AI PC NPU silicon. These transform
     1. The `renderer/data/suggestions-source.json` file keys are used to set the dropdown menu list in the interface and entries in the list are used as Suggested Prompts when that vector store is loaded.
 
 1. Once the language model and vector store have loaded, use the text box and Suggested Prompts at the bottom of the interface to send requests through the RAG pipeline (triggering similarity search against the loaded vector store, retrieval of the top results, prompt creation using those results and the original query, and generation from the local language model).
+
+1. Each answer is rendered with the evidence it was built from. Inline citation markers (`[1]`, `[2]`, ...) map to the numbered sources listed under the answer; selecting a source expands the retrieved chunk with the query terms highlighted, its relevance score, and its size in characters and estimated tokens. The `Why this answer` panel expands the full retrieval detail: the effective query, the vector store used, the configured top-k and score thresholds, which chunks were passed to the language model versus filtered out, and the estimated token budget. When the best retrieved chunk scores below `RAG_LOW_CONFIDENCE_THRESHOLD` the answer is labelled as low confidence / weak retrieval.
+
+### Retrieval Process Protocol
+
+`python/rag-embed.py` is a long-lived process that communicates with the Electron main process over stdin/stdout. Each direction sends one URL-encoded document per line (`urllib.parse.quote(json.dumps(...))` / `encodeURIComponent(...)`), so newlines can never appear inside a message and large retrieved chunks cannot break message framing. `main/modules/rag.js` buffers stdout until a newline before forwarding, since a single retrieval message can span multiple stdout chunks.
+
+Requests written to the process stdin are either a URL-encoded query string or a URL-encoded JSON object such as `{"dataset": "2024 NBA Cup"}` to switch vector stores.
+
+Status messages are `{"status": "<message>"}` (with `"status": "error"` and a `message` field for failures). Retrieval responses carry the generated prompt plus the evidence used to build it:
+
+```jsonc
+{
+  "status": "ready",
+  "protocol_version": 2,
+  "role": "assistant",
+  "retrieval": "<prompt sent to the language model>",
+  "sources": ["<source name>"],          // retained for backwards compatibility
+  "citations": [
+    {
+      "index": 1,                         // inline citation marker for this chunk
+      "id": "sha1:0123456789abcdef",      // stable chunk id (Chroma id when available)
+      "source": "2024 NBA Cup",
+      "page": null,                       // page/section when the loader provides them
+      "section": null,
+      "score": 0.6421,                    // relevance score from the similarity search
+      "text": "<retrieved chunk text>",   // capped at MAX_DOCUMENT_LENGTH characters
+      "characters": 987,
+      "truncated": false,
+      "tokens": 246,                      // estimated tokens for the chunk
+      "included": true                    // whether the chunk was passed to the model
+    }
+  ],
+  "retrieval_details": {
+    "query": "<effective query>",
+    "top_k": 3,
+    "min_score": 0.05,
+    "low_confidence_threshold": 0.35,
+    "top_score": 0.6421,
+    "low_confidence": false,
+    "retrieved_chunks": 3,
+    "included_chunks": 2,
+    "included_chunk_ids": ["sha1:0123456789abcdef"],
+    "max_document_length": 5000,
+    "chunk_tokens": 492,
+    "prompt_characters": 2048,
+    "prompt_tokens": 512
+  },
+  "vectorstore": "2024 NBA Cup",
+  "directory": "./vectorstores/chroma_langchain_db-2024_NBA_Cup"
+}
+```
+
+The Electron main process forwards these payloads unchanged to the renderer on the `rag-retrieval` IPC channel.
 
 ![RAG DVD Demo on Intel AI PC](https://github.com/dell/dvd-ai-pc-rag/raw/main/assets/dvd-ai-pc-rag-demo-intel.gif "Demo on Intel AI PC")
 
