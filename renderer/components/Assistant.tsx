@@ -378,7 +378,8 @@ export function Assistant() {
           return
         }
         setAgentSteps((steps) => [...steps, res])
-        if (res?.type === 'cancelled') {
+        // The agent turn, not an individual generation, decides when the turn ends.
+        if (res?.type === 'done' || res?.type === 'cancelled' || res?.type === 'error') {
           setIsRunning(false)
         }
       })
@@ -444,7 +445,7 @@ export function Assistant() {
             <Button
               size="icon"
               className={cn(
-                "absolute bottom-0 right-0 m-2.5 size-8 p-2 transition-opacity",
+                "absolute bottom-0 right-0 m-2.5 size-8 p-2 transition-opacity bg-gray-700 hover:bg-gray-600",
               )}
             >
               <span aria-hidden="true" className="size-3 bg-white" />

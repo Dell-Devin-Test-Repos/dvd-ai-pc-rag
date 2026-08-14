@@ -437,6 +437,7 @@ class StubGenerator(Generator):
     _MATH_PATTERN = re.compile(r'^[\s\d+\-*/%().^]+$')
     _PRONOUN_PATTERN = re.compile(r'\b(it|its|it\'s|that|this|they|their|them|those|the same)\b',
                                   re.IGNORECASE)
+    _LEAD_PATTERN = re.compile(r'^(and|but|so|ok|okay|well)\b[\s,]*', re.IGNORECASE)
 
     def __init__(self, tools: Optional[Dict[str, Tool]] = None):
         self.tools = tools or {}
@@ -479,8 +480,9 @@ class StubGenerator(Generator):
         if not question:
             return subject
         if subject and self._PRONOUN_PATTERN.search(question):
-            resolved = self._PRONOUN_PATTERN.sub(subject, question, count=1)
-            return resolved
+            # Appending the referent keeps the query readable; substituting the
+            # earlier question into the pronoun's place produces broken text.
+            return f"{self._LEAD_PATTERN.sub('', question).strip()} (in the context of: {subject})"
         return question
 
     def _decide(self, prompt: str) -> str:

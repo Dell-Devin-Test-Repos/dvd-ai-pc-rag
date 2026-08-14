@@ -140,8 +140,14 @@ const ensureGenaiProcess = () => {
       if (data.trim().startsWith('STATE:')) {
         upd = data.trim().slice("STATE: ".length)
         if (upd.startsWith("Finished")) {
+          // The chat process reports Finished after every generation, and a single
+          // agent turn needs several of them, so the turn is only reported as
+          // finished by the agent's own done/cancelled/error event.
+          const wasAgentGeneration = activeGeneration !== null
           finishGeneration()
-          sendToRenderer(STATUS_UPDATE, "Finished")
+          if (!wasAgentGeneration) {
+            sendToRenderer(STATUS_UPDATE, "Finished")
+          }
           upd = upd.slice("Finished".length)
         }
       } else {
@@ -201,6 +207,12 @@ const replyToAgentGeneration = (generation: any) => {
 
 const handleGeneratedText = (data: string) => {
   if (activeGeneration === null) {
+    if (env.RAG_AGENT) {
+      // Output that belongs to no generation (for example the stderr of a chat
+      // process stopped by a cancel) is not part of the conversation.
+      console.log(`Discarding chat process output outside a generation: ${data}`)
+      return
+    }
     sendToRenderer(GENERATE_RESULT, data)
     return
   }
@@ -277,6 +289,7 @@ const handleAgentEvent = (agentEvent: any) => {
       break
     case 'error':
       sendToRenderer(STATUS_UPDATE, agentEvent?.message)
+      sendToRenderer(STATUS_UPDATE, 'Finished')
       break
     case 'done':
     case 'cancelled':

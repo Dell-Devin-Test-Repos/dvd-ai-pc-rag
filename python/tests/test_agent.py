@@ -149,6 +149,14 @@ class HistoryAwareRetrievalTest(unittest.TestCase):
         rewrites = [payload for event, payload in events if event == 'rewrite']
         self.assertTrue(rewrites[-1]['rewritten'])
 
+    def test_rewritten_query_keeps_the_follow_up_readable(self):
+        retriever = FakeRetriever(documents())
+        agent = build_agent(retriever)
+        run(agent.ask('How are tiebreakers settled?'))
+        result = run(agent.ask('And who won it?'))
+        self.assertTrue(result.standalone_query.startswith('who won it?'), result.standalone_query)
+        self.assertIn('How are tiebreakers settled', result.standalone_query)
+
     def test_memory_is_bounded_and_older_turns_are_summarized(self):
         agent = build_agent(FakeRetriever(documents()), config=AgentConfig(max_recent_turns=2))
         for i in range(4):
